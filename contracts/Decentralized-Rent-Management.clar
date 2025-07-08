@@ -10,6 +10,10 @@
 (define-constant ERR-RENTAL-EXISTS (err u108))
 (define-constant ERR-INVALID-AMOUNT (err u109))
 
+(define-constant ERR-INVALID-RATING (err u110))
+(define-constant ERR-RENTAL-STILL-ACTIVE (err u111))
+(define-constant ERR-ALREADY-RATED (err u112))
+
 (define-data-var property-id-counter uint u0)
 (define-data-var payment-id-counter uint u0)
 (define-data-var dispute-id-counter uint u0)
@@ -301,4 +305,59 @@
 
 (define-read-only (get-dispute-counter)
   (var-get dispute-id-counter)
+)
+
+
+(define-map property-ratings
+  { property-id: uint, tenant: principal }
+  {
+    rating: uint,
+    review: (string-ascii 512),
+    created-at: uint
+  }
+)
+
+(define-map property-rating-summary
+  { property-id: uint }
+  {
+    total-ratings: uint,
+    average-rating: uint,
+    total-score: uint
+  }
+)
+
+(define-public (rate-property (property-id uint) (rating uint) (review (string-ascii 512)))
+  (let (
+    (rental (unwrap! (map-get? rental-agreements { property-id: property-id }) ERR-RENTAL-NOT-FOUND))
+    (current-summary (default-to { total-ratings: u0, average-rating: u0, total-score: u0 } 
+                     (map-get? property-rating-summary { property-id: property-id })))
+  )
+    (asserts! (is-eq tx-sender (get tenant rental)) ERR-NOT-AUTHORIZED)
+    (asserts! (not (get active rental)) ERR-RENTAL-STILL-ACTIVE)
+    (asserts! (and (>= rating u1) (<= rating u5)) ERR-INVALID-RATING)
+    (asserts! (is-none (map-get? property-ratings { property-id: property-id, tenant: tx-sender })) ERR-ALREADY-RATED)
+    (map-set property-ratings
+      { property-id: property-id, tenant: tx-sender }
+      { rating: rating, review: review, created-at: stacks-block-height }
+    )
+    (let (
+      (new-total-ratings (+ (get total-ratings current-summary) u1))
+      (new-total-score (+ (get total-score current-summary) rating))
+      (new-average (/ new-total-score new-total-ratings))
+    )
+      (map-set property-rating-summary
+        { property-id: property-id }
+        { total-ratings: new-total-ratings, average-rating: new-average, total-score: new-total-score }
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-property-rating (property-id uint) (tenant principal))
+  (map-get? property-ratings { property-id: property-id, tenant: tenant })
+)
+
+(define-read-only (get-property-rating-summary (property-id uint))
+  (map-get? property-rating-summary { property-id: property-id })
 )
