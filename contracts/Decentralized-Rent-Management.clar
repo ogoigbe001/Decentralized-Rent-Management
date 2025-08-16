@@ -18,6 +18,12 @@
 (define-data-var payment-id-counter uint u0)
 (define-data-var dispute-id-counter uint u0)
 
+(define-constant ERR-MAINTENANCE-NOT-FOUND (err u113))
+(define-constant ERR-MAINTENANCE-ALREADY-RESOLVED (err u114))
+(define-constant ERR-INVALID-PRIORITY (err u115))
+
+(define-data-var maintenance-id-counter uint u0)
+
 (define-map properties
   { property-id: uint }
   {
@@ -360,4 +366,101 @@
 
 (define-read-only (get-property-rating-summary (property-id uint))
   (map-get? property-rating-summary { property-id: property-id })
+)
+
+
+
+(define-map maintenance-requests
+  { maintenance-id: uint }
+  {
+    property-id: uint,
+    tenant: principal,
+    landlord: principal,
+    description: (string-ascii 512),
+    priority: uint,
+    escrow-amount: uint,
+    created-at: uint,
+    accepted-at: uint,
+    completed-at: uint,
+    status: uint
+  }
+)
+
+(define-map maintenance-escrow
+  { maintenance-id: uint }
+  { amount: uint, locked: bool }
+)
+
+(define-public (submit-maintenance-request (property-id uint) (description (string-ascii 512)) (priority uint))
+  (let (
+    (rental (unwrap! (map-get? rental-agreements { property-id: property-id }) ERR-RENTAL-NOT-FOUND))
+    (new-maintenance-id (+ (var-get maintenance-id-counter) u1))
+    (escrow-amount (if (is-eq priority u3) (get monthly-rent rental) (/ (get monthly-rent rental) u2)))
+  )
+    (asserts! (is-eq tx-sender (get tenant rental)) ERR-NOT-AUTHORIZED)
+    (asserts! (get active rental) ERR-RENTAL-NOT-FOUND)
+    (asserts! (and (>= priority u1) (<= priority u3)) ERR-INVALID-PRIORITY)
+    (try! (stx-transfer? escrow-amount tx-sender (as-contract tx-sender)))
+    (map-set maintenance-requests
+      { maintenance-id: new-maintenance-id }
+      {
+        property-id: property-id,
+        tenant: tx-sender,
+        landlord: (get landlord rental),
+        description: description,
+        priority: priority,
+        escrow-amount: escrow-amount,
+        created-at: stacks-block-height,
+        accepted-at: u0,
+        completed-at: u0,
+        status: u1
+      }
+    )
+    (map-set maintenance-escrow
+      { maintenance-id: new-maintenance-id }
+      { amount: escrow-amount, locked: true }
+    )
+    (var-set maintenance-id-counter new-maintenance-id)
+    (ok new-maintenance-id)
+  )
+)
+
+(define-public (accept-maintenance-request (maintenance-id uint))
+  (let ((request (unwrap! (map-get? maintenance-requests { maintenance-id: maintenance-id }) ERR-MAINTENANCE-NOT-FOUND)))
+    (asserts! (is-eq tx-sender (get landlord request)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-eq (get status request) u1) ERR-MAINTENANCE-ALREADY-RESOLVED)
+    (map-set maintenance-requests
+      { maintenance-id: maintenance-id }
+      (merge request { accepted-at: stacks-block-height, status: u2 })
+    )
+    (ok true)
+  )
+)
+
+(define-public (complete-maintenance-request (maintenance-id uint))
+  (let (
+    (request (unwrap! (map-get? maintenance-requests { maintenance-id: maintenance-id }) ERR-MAINTENANCE-NOT-FOUND))
+    (escrow (unwrap! (map-get? maintenance-escrow { maintenance-id: maintenance-id }) ERR-MAINTENANCE-NOT-FOUND))
+  )
+    (asserts! (is-eq tx-sender (get tenant request)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-eq (get status request) u2) ERR-MAINTENANCE-ALREADY-RESOLVED)
+    (try! (as-contract (stx-transfer? (get amount escrow) tx-sender (get landlord request))))
+    (map-set maintenance-requests
+      { maintenance-id: maintenance-id }
+      (merge request { completed-at: stacks-block-height, status: u3 })
+    )
+    (map-set maintenance-escrow
+      { maintenance-id: maintenance-id }
+      (merge escrow { locked: false })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-maintenance-request (maintenance-id uint))
+  (map-get? maintenance-requests { maintenance-id: maintenance-id })
+)
+
+(define-read-only (get-maintenance-counter)
+  (var-get maintenance-id-counter)
 )
